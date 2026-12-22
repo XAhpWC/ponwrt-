@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 350
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Free disk space
         run: |
@@ -64,10 +64,35 @@ jobs:
           done
           sudo apt-get install -y "${available[@]}"
 
+      - name: Clone EasyTier LuCI feed
+        run: |
+          git clone --depth 1 https://github.com/EasyTier/luci-app-easytier.git "$RUNNER_TEMP/luci-app-easytier"
+          echo "src-link easytier_luci $RUNNER_TEMP/luci-app-easytier" >> feeds.conf.default
+          cat feeds.conf.default
+
       - name: Update and install feeds
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: Install EasyTier nightly binaries (core/cli/web)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/easytier-dl" files/usr/bin
+          gh release download nightly --repo EasyTier/EasyTier \
+            --pattern 'easytier-linux-aarch64-*.zip' --dir "$RUNNER_TEMP/easytier-dl" --clobber
+          zipfile=$(find "$RUNNER_TEMP/easytier-dl" -maxdepth 1 -type f -name 'easytier-linux-aarch64-*.zip' | head -n1)
+          test -n "$zipfile"
+          unzip -o "$zipfile" -d "$RUNNER_TEMP/easytier-dl/extracted"
+          for bin in easytier-core easytier-cli easytier-web; do
+            src=$(find "$RUNNER_TEMP/easytier-dl/extracted" -type f -name "$bin" | head -n1)
+            test -n "$src"
+            cp -v "$src" files/usr/bin/
+            chmod +x "files/usr/bin/$bin"
+            test -x "files/usr/bin/$bin"
+          done
+          ls -lh files/usr/bin/
 
       - name: Configure for HM2004-DU only
         run: |
@@ -80,11 +105,17 @@ jobs:
             -e '/^CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
             -e '/^# CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
             .config
-          echo 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y' >> .config
+          cat >> .config <<'EOF'
+          CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y
+          CONFIG_PACKAGE_luci-app-easytier=y
+          CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y
+          EOF
           make defconfig
           echo '--- selected devices ---'
-          grep -n 'hm2004\|DEVICE_airoha_an7581_DEVICE_.*=y' .config || true
+          grep -n 'hm2004\|DEVICE_airoha_an7581_DEVICE_.*=y\|easytier' .config || true
           grep -q '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-easytier=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-easytier-zh-cn=y$' .config
 
       - name: Cache download directory
         uses: actions/cache@v4
@@ -108,14 +139,18 @@ jobs:
         run: |
           ls -lh bin/targets/airoha/an7581/
           sha256sum bin/targets/airoha/an7581/*h3c_hm2004-du* | tee sha256sums-hm2004-du.txt
+          find bin -type f \( -name 'luci-app-easytier*.apk' -o -name 'luci-i18n-easytier*.apk' \) -exec cp -v {} . \; || true
+          ls -lh *.apk 2>/dev/null || true
 
       - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: ponwrt-hm2004-du-${{ github.run_number }}
           path: |
             bin/targets/airoha/an7581/*h3c_hm2004-du*
             bin/targets/airoha/an7581/sha256sums
             sha256sums-hm2004-du.txt
+            luci-app-easytier*.apk
+            luci-i18n-easytier*.apk
           if-no-files-found: error
           retention-days: 7
