@@ -1,0 +1,121 @@
+name: Build PonWrt (H3C HM2004-DU)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-ponwrt-hm2004-du.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ponwrt-hm2004-du
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # 公开仓库的标准 GitHub 托管 runner 免费
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /opt/microsoft \
+            /usr/share/miniconda \
+            || true
+          sudo apt-get clean
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          pkgs=(
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk
+            gettext gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev
+            libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build
+            p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig
+            texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+          )
+          available=()
+          for p in "${pkgs[@]}"; do
+            if apt-cache show "$p" >/dev/null 2>&1; then
+              available+=("$p")
+            else
+              echo "skip unavailable package: $p"
+            fi
+          done
+          sudo apt-get install -y "${available[@]}"
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure for HM2004-DU only
+        run: |
+          cp configs/an7581.config .config
+          # 去掉其他 an7581 设备，只保留 h3c_hm2004-du
+          sed -i -E \
+            -e '/^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_/d' \
+            -e '/^# CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_/d' \
+            -e '/^CONFIG_TARGET_DEVICE_PACKAGES_airoha_an7581_DEVICE_/d' \
+            -e '/^CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
+            -e '/^# CONFIG_TARGET_airoha_an7581_DEVICE_/d' \
+            .config
+          echo 'CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y' >> .config
+          make defconfig
+          echo '--- selected devices ---'
+          grep -n 'hm2004\|DEVICE_airoha_an7581_DEVICE_.*=y' .config || true
+          grep -q '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_h3c_hm2004-du=y$' .config
+
+      - name: Cache download directory
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: ponwrt-dl-${{ hashFiles('configs/an7581.config') }}-${{ github.run_id }}
+          restore-keys: |
+            ponwrt-dl-${{ hashFiles('configs/an7581.config') }}-
+
+      - name: Download source packages
+        run: |
+          if ! make download -j8; then
+            make download -j1 V=s
+          fi
+
+      - name: Build firmware
+        run: |
+          make -j"$(nproc)" || make -j"$(nproc)" V=s
+
+      - name: Collect firmware
+        run: |
+          ls -lh bin/targets/airoha/an7581/
+          sha256sum bin/targets/airoha/an7581/*h3c_hm2004-du* | tee sha256sums-hm2004-du.txt
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-hm2004-du-${{ github.run_number }}
+          path: |
+            bin/targets/airoha/an7581/*h3c_hm2004-du*
+            bin/targets/airoha/an7581/sha256sums
+            sha256sums-hm2004-du.txt
+          if-no-files-found: error
+          retention-days: 7
